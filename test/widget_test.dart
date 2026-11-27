@@ -289,6 +289,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await tester.binding.setSurfaceSize(const Size(390, 640));
     addTearDown(() async {
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
       FocusManager.instance.primaryFocus?.unfocus();
       tester.view.viewInsets = const FakeViewPadding();
       await tester.pumpAndSettle();
@@ -376,6 +377,7 @@ void main() {
       ),
       '12.34567, 76.54321',
     );
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
     tester.view.viewInsets = const FakeViewPadding(bottom: 300);
     await tester.pumpAndSettle();
 
@@ -427,8 +429,17 @@ void main() {
     await tester.tap(find.text('Submit report'));
     await tester.pumpAndSettle();
 
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    await tester.pumpAndSettle();
+
     expect(find.text('Track reports after login'), findsOneWidget);
     expect(find.text('Sign in'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.ensureVisible(find.text('No thanks, I’m done'));
+    await tester.pumpAndSettle();
+    expect(find.text('No thanks, I’m done'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('citizen can edit and persist their profile details',

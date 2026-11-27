@@ -1,8 +1,10 @@
+
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
+
 import '../../app.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/common.dart';
@@ -17,10 +19,18 @@ class ReportFlowScreen extends StatefulWidget {
 
 class _ReportFlowScreenState extends State<ReportFlowScreen> {
   int step = 0;
+
   String? imagePath;
+  XFile? selectedImage;
+
   String? problem;
   String location = '';
   String trackingPhone = '';
+
+  bool isSubmitting = false;
+
+  String? submittedReportId;
+
   final description = TextEditingController();
 
   final problems = const [
@@ -39,67 +49,138 @@ class _ReportFlowScreenState extends State<ReportFlowScreen> {
   }
 
   Future<void> pickPhoto(ImageSource source) async {
-    final picker = ImagePicker();
-    final picked = await picker.pickImage(
-      source: source,
-      imageQuality: 80,
-      maxWidth: 1600,
-    );
-    if (picked == null) return;
-    setState(() => imagePath = picked.path);
+    try {
+      final picker = ImagePicker();
+
+      final picked = await picker.pickImage(
+        source: source,
+        imageQuality: 75,
+        maxWidth: 1200,
+        maxHeight: 1200,
+      );
+
+      if (picked == null || !mounted) return;
+
+      setState(() {
+        selectedImage = picked;
+        imagePath = picked.path;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not select photo: $e'),
+        ),
+      );
+    }
   }
 
   Future<void> next() async {
+    if (isSubmitting) return;
+
+    // Move through the first three steps.
     if (step < 3) {
-      if (step == 0 && imagePath == null) return;
-      if (step == 1 && (problem == null || description.text.trim().isEmpty)) {
+      if (step == 0 && selectedImage == null) return;
+
+      if (step == 1 &&
+          (problem == null || description.text.trim().isEmpty)) {
         return;
       }
+
+      if (step == 2 && location.trim().isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please select the problem location.'),
+          ),
+        );
+        return;
+      }
+
       setState(() => step++);
       return;
     }
 
+    // Final submission validation.
     final selectedProblem = problem;
     final details = description.text.trim();
-    if (imagePath == null || selectedProblem == null || details.isEmpty) {
+
+    if (selectedImage == null ||
+        selectedProblem == null ||
+        details.isEmpty ||
+        location.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            'Add a photo, choose a category, and describe the problem.',
+            'Add a photo, choose a category, describe the problem, and select a location.',
           ),
         ),
       );
       return;
     }
 
-    final state = AppScope.of(context);
-    await state.addReport(
-      title: selectedProblem == 'Pothole'
-          ? 'Pothole near Main Road'
-          : '$selectedProblem reported',
-      type: selectedProblem,
-      location: location,
-      description: details,
-      imagePath: imagePath,
-      phoneNumber: trackingPhone.trim().isEmpty ? null : trackingPhone,
-    );
-    if (!mounted) return;
-    setState(() => step = 4);
+    setState(() => isSubmitting = true);
+
+    try {
+      final state = AppScope.of(context);
+
+      // Upload image to Cloudinary and save report to Firestore.
+      final reportId = await state.addReport(
+        title: selectedProblem == 'Pothole'
+            ? 'Pothole near Main Road'
+            : '$selectedProblem reported',
+        type: selectedProblem,
+        location: location,
+        description: details,
+        imageFile: selectedImage,
+        phoneNumber: trackingPhone.trim().isEmpty
+            ? null
+            : trackingPhone.trim(),
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        submittedReportId = reportId;
+        isSubmitting = false;
+        step = 4;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() => isSubmitting = false);
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Report submission failed: $e'),
+          duration: const Duration(seconds: 5),
+        ),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (step == 4) return const _SuccessScreen();
+    if (step == 4) {
+      return _SuccessScreen(
+        reportId: submittedReportId ?? 'Unavailable',
+        problem: problem ?? 'Unknown',
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(
-        leading: BackButton(onPressed: () {
-          if (step == 0) {
-            Navigator.pop(context);
-          } else {
-            setState(() => step--);
-          }
-        }),
+        leading: BackButton(
+          onPressed: isSubmitting
+              ? null
+              : () {
+                  if (step == 0) {
+                    Navigator.pop(context);
+                  } else {
+                    setState(() => step--);
+                  }
+                },
+        ),
         title: const Text('Report a problem'),
       ),
       body: Column(
@@ -124,6 +205,8 @@ class _ReportFlowScreenState extends State<ReportFlowScreen> {
   }
 
   Widget _buildStep() {
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+
     switch (step) {
       case 0:
         return _PhotoStep(
@@ -131,6 +214,7 @@ class _ReportFlowScreenState extends State<ReportFlowScreen> {
           onNext: next,
           imagePath: imagePath,
         );
+
       case 1:
         return _ProblemStep(
           selected: problem,
@@ -140,12 +224,15 @@ class _ReportFlowScreenState extends State<ReportFlowScreen> {
           onDescriptionChanged: (_) => setState(() {}),
           onNext: next,
         );
+
       case 2:
         return _LocationStep(
           location: location,
+          keyboardOpen: keyboardOpen,
           onLocationChanged: (v) => setState(() => location = v),
           onNext: next,
         );
+
       default:
         return _ReviewStep(
           problem: problem ?? '',
@@ -153,6 +240,7 @@ class _ReportFlowScreenState extends State<ReportFlowScreen> {
           imagePath: imagePath,
           description: description.text,
           trackingPhone: trackingPhone,
+          isSubmitting: isSubmitting,
           onTrackingPhoneChanged: (value) =>
               setState(() => trackingPhone = value),
           onSubmit: next,
@@ -167,7 +255,7 @@ class _StepFrame extends StatelessWidget {
   final Widget child;
   final String button;
   final VoidCallback? onNext;
-  final bool scrollWithKeyboard;
+  final bool keyboardOpen;
 
   const _StepFrame({
     required this.title,
@@ -175,31 +263,43 @@ class _StepFrame extends StatelessWidget {
     required this.child,
     required this.button,
     required this.onNext,
-    this.scrollWithKeyboard = false,
+    this.keyboardOpen = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    final keyboardOpen =
-        scrollWithKeyboard && MediaQuery.viewInsetsOf(context).bottom > 0;
     if (keyboardOpen) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(18, 25, 18, 20),
         child: SingleChildScrollView(
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          keyboardDismissBehavior:
+              ScrollViewKeyboardDismissBehavior.onDrag,
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(title,
-                  style: const TextStyle(
-                      fontSize: 25, fontWeight: FontWeight.w800)),
+              Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 25,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
               const SizedBox(height: 7),
-              Text(subtitle,
-                  style: const TextStyle(color: AppTheme.muted, height: 1.4)),
+              Text(
+                subtitle,
+                style: const TextStyle(
+                  color: AppTheme.muted,
+                  height: 1.4,
+                ),
+              ),
               const SizedBox(height: 20),
               child,
               const SizedBox(height: 20),
-              PrimaryButton(label: button, onPressed: onNext),
+              PrimaryButton(
+                label: button,
+                onPressed: onNext,
+              ),
             ],
           ),
         ),
@@ -211,15 +311,27 @@ class _StepFrame extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title,
-              style:
-                  const TextStyle(fontSize: 25, fontWeight: FontWeight.w800)),
+          Text(
+            title,
+            style: const TextStyle(
+              fontSize: 25,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
           const SizedBox(height: 7),
-          Text(subtitle,
-              style: const TextStyle(color: AppTheme.muted, height: 1.4)),
+          Text(
+            subtitle,
+            style: const TextStyle(
+              color: AppTheme.muted,
+              height: 1.4,
+            ),
+          ),
           const SizedBox(height: 20),
           Expanded(child: child),
-          PrimaryButton(label: button, onPressed: onNext),
+          PrimaryButton(
+            label: button,
+            onPressed: onNext,
+          ),
         ],
       ),
     );
@@ -258,14 +370,20 @@ class _PhotoStep extends StatelessWidget {
                   ? const Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(Icons.add_a_photo_outlined,
-                            size: 34, color: AppTheme.blue),
+                        Icon(
+                          Icons.add_a_photo_outlined,
+                          size: 34,
+                          color: AppTheme.blue,
+                        ),
                         SizedBox(height: 10),
                         Text('Add a photo of the problem'),
                         SizedBox(height: 3),
                         Text(
                           'Take a live picture or choose one from your gallery.',
-                          style: TextStyle(color: AppTheme.muted, fontSize: 12),
+                          style: TextStyle(
+                            color: AppTheme.muted,
+                            fontSize: 12,
+                          ),
                         ),
                       ],
                     )
@@ -312,7 +430,10 @@ class _PhotoStep extends StatelessWidget {
               padding: EdgeInsets.only(top: 12),
               child: Text(
                 'Add a photo to continue.',
-                style: TextStyle(fontSize: 12, color: AppTheme.muted),
+                style: TextStyle(
+                  fontSize: 12,
+                  color: AppTheme.muted,
+                ),
               ),
             ),
         ],
@@ -352,7 +473,8 @@ class _ProblemStep extends StatelessWidget {
           Expanded(
             child: GridView.builder(
               itemCount: problems.length,
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              gridDelegate:
+                  const SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: 2,
                 mainAxisSpacing: 10,
                 crossAxisSpacing: 10,
@@ -361,6 +483,7 @@ class _ProblemStep extends StatelessWidget {
               itemBuilder: (_, i) {
                 final item = problems[i];
                 final active = selected == item.$1;
+
                 return InkWell(
                   borderRadius: BorderRadius.circular(13),
                   onTap: () => onSelected(item.$1),
@@ -370,7 +493,9 @@ class _ProblemStep extends StatelessWidget {
                           ? AppTheme.blue.withValues(alpha: .07)
                           : Colors.white,
                       border: Border.all(
-                        color: active ? AppTheme.blue : AppTheme.border,
+                        color: active
+                            ? AppTheme.blue
+                            : AppTheme.border,
                         width: active ? 1.5 : 1,
                       ),
                       borderRadius: BorderRadius.circular(13),
@@ -378,13 +503,21 @@ class _ProblemStep extends StatelessWidget {
                     child: Row(
                       children: [
                         const SizedBox(width: 13),
-                        Icon(item.$2,
-                            color: active ? AppTheme.blue : AppTheme.muted),
+                        Icon(
+                          item.$2,
+                          color: active
+                              ? AppTheme.blue
+                              : AppTheme.muted,
+                        ),
                         const SizedBox(width: 8),
                         Flexible(
-                            child: Text(item.$1,
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w600))),
+                          child: Text(
+                            item.$1,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -410,11 +543,13 @@ class _ProblemStep extends StatelessWidget {
 
 class _LocationStep extends StatefulWidget {
   final String location;
+  final bool keyboardOpen;
   final ValueChanged<String> onLocationChanged;
   final VoidCallback onNext;
 
   const _LocationStep({
     required this.location,
+    required this.keyboardOpen,
     required this.onLocationChanged,
     required this.onNext,
   });
@@ -425,8 +560,12 @@ class _LocationStep extends StatefulWidget {
 
 class _LocationStepState extends State<_LocationStep> {
   late final MapController mapController;
-  final TextEditingController _coordinatesController = TextEditingController();
+
+  final TextEditingController _coordinatesController =
+      TextEditingController();
+
   late LatLng selectedPosition;
+
   bool _hasSelectedLocation = false;
 
   static const indiaCenter = LatLng(22.3511, 78.6677);
@@ -434,9 +573,14 @@ class _LocationStepState extends State<_LocationStep> {
   @override
   void initState() {
     super.initState();
+
     mapController = MapController();
-    selectedPosition = _parseLocation(widget.location) ?? indiaCenter;
+
+    selectedPosition =
+        _parseLocation(widget.location) ?? indiaCenter;
+
     _hasSelectedLocation = _parseLocation(widget.location) != null;
+
     if (_hasSelectedLocation) {
       _coordinatesController.text =
           '${selectedPosition.latitude}, ${selectedPosition.longitude}';
@@ -450,11 +594,14 @@ class _LocationStepState extends State<_LocationStep> {
   }
 
   LatLng? _parseLocation(String value) {
-    final match =
-        RegExp(r'[-]?\d+(?:\.\d+)?\s*,\s*[-]?\d+(?:\.\d+)?').firstMatch(value);
+    final match = RegExp(
+      r'[-]?\d+(?:\.\d+)?\s*,\s*[-]?\d+(?:\.\d+)?',
+    ).firstMatch(value);
+
     if (match == null) return null;
 
     final parts = match.group(0)!.split(',');
+
     if (parts.length != 2) return null;
 
     try {
@@ -468,54 +615,80 @@ class _LocationStepState extends State<_LocationStep> {
   }
 
   Future<void> _useCurrentLocation() async {
-    LocationPermission permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-    }
+    try {
+      LocationPermission permission =
+          await Geolocator.checkPermission();
 
-    if (permission == LocationPermission.denied ||
-        permission == LocationPermission.deniedForever) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content:
-              Text('Location access is required to use your current location.'),
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        if (!mounted) return;
+
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Location access is required to use your current location.',
+            ),
+          ),
+        );
+        return;
+      }
+
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
         ),
       );
-      return;
+
+      if (!mounted) return;
+
+      final point = LatLng(
+        position.latitude,
+        position.longitude,
+      );
+
+      mapController.move(point, 14);
+      _updateSelection(point);
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not get current location: $e'),
+        ),
+      );
     }
-
-    final position = await Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-      ),
-    );
-
-    if (!mounted) return;
-
-    final point = LatLng(position.latitude, position.longitude);
-    mapController.move(point, 14);
-    _updateSelection(point);
   }
 
   void _updateSelection(LatLng point) {
     setState(() {
       selectedPosition = point;
       _hasSelectedLocation = true;
-      _coordinatesController.text = '${point.latitude.toStringAsFixed(5)}, '
+
+      _coordinatesController.text =
+          '${point.latitude.toStringAsFixed(5)}, '
           '${point.longitude.toStringAsFixed(5)}';
     });
+
     widget.onLocationChanged(
-      'Selected location: ${point.latitude.toStringAsFixed(5)}, ${point.longitude.toStringAsFixed(5)}',
+      'Selected location: '
+      '${point.latitude.toStringAsFixed(5)}, '
+      '${point.longitude.toStringAsFixed(5)}',
     );
   }
 
   void _selectEnteredCoordinates() {
     final parts = _coordinatesController.text.split(',');
+
     final latitude =
         parts.length == 2 ? double.tryParse(parts[0].trim()) : null;
+
     final longitude =
         parts.length == 2 ? double.tryParse(parts[1].trim()) : null;
+
     if (latitude == null ||
         longitude == null ||
         !latitude.isFinite ||
@@ -526,15 +699,19 @@ class _LocationStepState extends State<_LocationStep> {
         longitude > 180) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Enter valid coordinates as latitude, longitude.'),
+          content: Text(
+            'Enter valid coordinates as latitude, longitude.',
+          ),
         ),
       );
       return;
     }
 
     final point = LatLng(latitude, longitude);
+
     mapController.move(point, 14);
     _updateSelection(point);
+
     FocusScope.of(context).unfocus();
   }
 
@@ -545,10 +722,11 @@ class _LocationStepState extends State<_LocationStep> {
       subtitle: 'Select the exact place where the issue was noticed.',
       button: 'Confirm location',
       onNext: _hasSelectedLocation ? widget.onNext : null,
-      scrollWithKeyboard: true,
+      keyboardOpen: widget.keyboardOpen,
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          if (MediaQuery.viewInsetsOf(context).bottom == 0)
+          if (!widget.keyboardOpen)
             Expanded(
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(16),
@@ -596,7 +774,11 @@ class _LocationStepState extends State<_LocationStep> {
             ),
             child: Row(
               children: [
-                const Icon(Icons.gps_fixed, color: AppTheme.blue, size: 18),
+                const Icon(
+                  Icons.gps_fixed,
+                  color: AppTheme.blue,
+                  size: 18,
+                ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
@@ -604,7 +786,9 @@ class _LocationStepState extends State<_LocationStep> {
                         ? 'Lat ${selectedPosition.latitude.toStringAsFixed(5)}, '
                             'Lng ${selectedPosition.longitude.toStringAsFixed(5)}'
                         : 'Tap the map or use your location to select a point',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ],
@@ -616,7 +800,8 @@ class _LocationStepState extends State<_LocationStep> {
               Expanded(
                 child: TextField(
                   controller: _coordinatesController,
-                  keyboardType: const TextInputType.numberWithOptions(
+                  keyboardType:
+                      const TextInputType.numberWithOptions(
                     decimal: true,
                     signed: true,
                   ),
@@ -636,23 +821,27 @@ class _LocationStepState extends State<_LocationStep> {
             ],
           ),
           const SizedBox(height: 8),
-          Row(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: _useCurrentLocation,
-                  icon: const Icon(Icons.my_location_outlined),
-                  label: const Text('Use my location'),
+              OutlinedButton.icon(
+                onPressed: _useCurrentLocation,
+                icon: const Icon(Icons.my_location_outlined),
+                label: const Text('Use my location'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () {
-                    mapController.move(indiaCenter, 5);
-                  },
-                  icon: const Icon(Icons.center_focus_strong),
-                  label: const Text('India view'),
+              OutlinedButton.icon(
+                onPressed: () {
+                  mapController.move(indiaCenter, 5);
+                },
+                icon: const Icon(Icons.center_focus_strong),
+                label: const Text('India view'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
                 ),
               ),
             ],
@@ -669,6 +858,9 @@ class _ReviewStep extends StatelessWidget {
   final String? imagePath;
   final String description;
   final String trackingPhone;
+
+  final bool isSubmitting;
+
   final ValueChanged<String>? onTrackingPhoneChanged;
   final VoidCallback onSubmit;
 
@@ -678,6 +870,7 @@ class _ReviewStep extends StatelessWidget {
     required this.imagePath,
     required this.description,
     required this.trackingPhone,
+    required this.isSubmitting,
     this.onTrackingPhoneChanged,
     required this.onSubmit,
   });
@@ -686,9 +879,13 @@ class _ReviewStep extends StatelessWidget {
   Widget build(BuildContext context) {
     return _StepFrame(
       title: 'Review your report',
-      subtitle: 'Check the details before sending the report.',
-      button: 'Submit report',
-      onNext: onSubmit,
+      subtitle: isSubmitting
+          ? 'Uploading your photo and submitting your report...'
+          : 'Check the details before sending the report.',
+      button: isSubmitting
+          ? 'Uploading photo...'
+          : 'Submit report',
+      onNext: isSubmitting ? null : onSubmit,
       child: ListView(
         children: [
           if (imagePath != null)
@@ -713,11 +910,19 @@ class _ReviewStep extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 12),
-          _ReviewTile(label: 'Problem', value: problem),
-          _ReviewTile(label: 'Location', value: location),
+          _ReviewTile(
+            label: 'Problem',
+            value: problem,
+          ),
+          _ReviewTile(
+            label: 'Location',
+            value: location,
+          ),
           _ReviewTile(
             label: 'Details',
-            value: description.isEmpty ? 'No additional details.' : description,
+            value: description.isEmpty
+                ? 'No additional details.'
+                : description,
           ),
         ],
       ),
@@ -728,7 +933,11 @@ class _ReviewStep extends StatelessWidget {
 class _ReviewTile extends StatelessWidget {
   final String label;
   final String value;
-  const _ReviewTile({required this.label, required this.value});
+
+  const _ReviewTile({
+    required this.label,
+    required this.value,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -744,12 +953,23 @@ class _ReviewTile extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-              width: 72,
-              child: Text(label,
-                  style: const TextStyle(color: AppTheme.muted, fontSize: 12))),
+            width: 72,
+            child: Text(
+              label,
+              style: const TextStyle(
+                color: AppTheme.muted,
+                fontSize: 12,
+              ),
+            ),
+          ),
           Expanded(
-              child: Text(value,
-                  style: const TextStyle(fontWeight: FontWeight.w600))),
+            child: Text(
+              value,
+              style: const TextStyle(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -757,7 +977,13 @@ class _ReviewTile extends StatelessWidget {
 }
 
 class _SuccessScreen extends StatelessWidget {
-  const _SuccessScreen();
+  final String reportId;
+  final String problem;
+
+  const _SuccessScreen({
+    required this.reportId,
+    required this.problem,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -766,18 +992,26 @@ class _SuccessScreen extends StatelessWidget {
     void finish() {
       if (state.citizenLoggedIn) {
         state.setCitizenTab(1);
-        Navigator.pushNamedAndRemoveUntil(context, '/citizen', (_) => false);
+        Navigator.pushNamedAndRemoveUntil(
+          context,
+          '/citizen',
+          (_) => false,
+        );
       } else {
-        Navigator.pushNamedAndRemoveUntil(context, '/welcome', (_) => false);
+        Navigator.pushNamedAndRemoveUntil(
+          context,
+          '/welcome',
+          (_) => false,
+        );
       }
     }
 
     return Scaffold(
       backgroundColor: const Color(0xFFF3F5F8),
       body: SafeArea(
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Center(
             child: Container(
               width: double.infinity,
               padding: const EdgeInsets.fromLTRB(22, 28, 22, 20),
@@ -795,8 +1029,10 @@ class _SuccessScreen extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: const Color(0xFFCFEFDD),
                       shape: BoxShape.circle,
-                      border:
-                          Border.all(color: const Color(0xFF8ED4A5), width: 5),
+                      border: Border.all(
+                        color: const Color(0xFF8ED4A5),
+                        width: 5,
+                      ),
                     ),
                     child: const Icon(
                       Icons.check,
@@ -805,9 +1041,10 @@ class _SuccessScreen extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  const Text(
-                    'REPORT RC-1052',
-                    style: TextStyle(
+                  Text(
+                    'REPORT $reportId',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
                       fontSize: 13,
                       letterSpacing: 0.8,
                       color: AppTheme.muted,
@@ -817,6 +1054,7 @@ class _SuccessScreen extends StatelessWidget {
                   const SizedBox(height: 8),
                   const Text(
                     'Report submitted',
+                    textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 33,
                       fontWeight: FontWeight.w800,
@@ -837,33 +1075,34 @@ class _SuccessScreen extends StatelessWidget {
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 12),
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
                     decoration: BoxDecoration(
                       color: const Color(0xFFF8F9FB),
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: AppTheme.border),
                     ),
-                    child: Row(
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        const Expanded(
-                          child: Text(
-                            'Problem',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: AppTheme.muted,
-                            ),
+                        const Text(
+                          'Problem',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: AppTheme.muted,
                           ),
                         ),
-                        const Expanded(
-                          child: Text(
-                            'Pothole',
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              color: AppTheme.text,
-                            ),
+                        Text(
+                          problem,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.text,
                           ),
                         ),
-                        const SizedBox(width: 8),
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,
@@ -888,7 +1127,10 @@ class _SuccessScreen extends StatelessWidget {
                   if (!state.citizenLoggedIn) ...[
                     const SizedBox(height: 18),
                     GestureDetector(
-                      onTap: () => Navigator.pushNamed(context, '/phone'),
+                      onTap: () => Navigator.pushNamed(
+                        context,
+                        '/phone',
+                      ),
                       child: Container(
                         width: double.infinity,
                         padding: const EdgeInsets.all(14),
@@ -898,8 +1140,10 @@ class _SuccessScreen extends StatelessWidget {
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.notifications_none_rounded,
-                                color: AppTheme.blue),
+                            const Icon(
+                              Icons.notifications_none_rounded,
+                              color: AppTheme.blue,
+                            ),
                             const SizedBox(width: 12),
                             const Expanded(
                               child: Text(

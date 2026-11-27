@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "958514320818",
+    "project_id": "roadcare-8af9b",
+    "storage_bucket": "roadcare-8af9b.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:958514320818:android:40d75d78b73fcb3ff600ab",
+        "android_client_info": {
+          "package_name": "com.example.roadcare"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCAws7bTRumN-rcRnP7tPwpXSZE-sVScOA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:958514320818:android:53774b4e83bef50ff600ab",
+        "android_client_info": {
+          "package_name": "com.roadcare.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCAws7bTRumN-rcRnP7tPwpXSZE-sVScOA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

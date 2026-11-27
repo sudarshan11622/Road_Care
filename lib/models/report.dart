@@ -1,3 +1,6 @@
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+
 enum ReportStatus {
   submitted,
   underReview,
@@ -71,7 +74,16 @@ class Report {
   final String type;
   final String location;
   final String description;
+
+  // Local file path or bundled asset path.
   final String? imagePath;
+
+  // Firebase Storage download URL.
+  final String? imageUrl;
+
+  // Firebase UID of the authenticated citizen, if available.
+  final String? citizenUid;
+
   final DateTime createdAt;
   final ReportStatus status;
   final String citizenName;
@@ -87,6 +99,8 @@ class Report {
     required this.location,
     required this.description,
     this.imagePath,
+    this.imageUrl,
+    this.citizenUid,
     required this.createdAt,
     required this.status,
     required this.citizenName,
@@ -96,22 +110,40 @@ class Report {
     this.rejectionReason,
   });
 
-  String get trackabilityLabel => isTrackable ? 'Trackable' : 'Non-trackable';
+  String get trackabilityLabel =>
+      isTrackable ? 'Trackable' : 'Non-trackable';
 
+  // Supports both SharedPreferences JSON and Firestore documents.
   factory Report.fromJson(Map<String, dynamic> json) {
+    final rawDate = json['createdAt'];
+
+    final DateTime parsedDate;
+
+    if (rawDate is Timestamp) {
+      parsedDate = rawDate.toDate();
+    } else if (rawDate is DateTime) {
+      parsedDate = rawDate;
+    } else if (rawDate is String) {
+      parsedDate = DateTime.parse(rawDate);
+    } else {
+      parsedDate = DateTime.now();
+    }
+
     return Report(
-      id: json['id'] as String,
-      title: json['title'] as String,
-      type: json['type'] as String,
-      location: json['location'] as String,
-      description: json['description'] as String,
+      id: json['id'] as String? ?? '',
+      title: json['title'] as String? ?? '',
+      type: json['type'] as String? ?? '',
+      location: json['location'] as String? ?? '',
+      description: json['description'] as String? ?? '',
       imagePath: json['imagePath'] as String?,
-      createdAt: DateTime.parse(json['createdAt'] as String),
+      imageUrl: json['imageUrl'] as String?,
+      citizenUid: json['citizenUid'] as String?,
+      createdAt: parsedDate,
       status: ReportStatus.values.firstWhere(
         (status) => status.name == json['status'],
         orElse: () => ReportStatus.submitted,
       ),
-      citizenName: json['citizenName'] as String,
+      citizenName: json['citizenName'] as String? ?? 'Anonymous',
       citizenPhone: json['citizenPhone'] as String? ?? '',
       assignedTeam: json['assignedTeam'] as String? ?? 'Unassigned',
       isTrackable: json['isTrackable'] as bool? ?? false,
@@ -126,7 +158,28 @@ class Report {
         'location': location,
         'description': description,
         'imagePath': imagePath,
+        'imageUrl': imageUrl,
+        'citizenUid': citizenUid,
         'createdAt': createdAt.toIso8601String(),
+        'status': status.name,
+        'citizenName': citizenName,
+        'citizenPhone': citizenPhone,
+        'assignedTeam': assignedTeam,
+        'isTrackable': isTrackable,
+        'rejectionReason': rejectionReason,
+      };
+
+  // Firestore-specific serialization.
+  Map<String, dynamic> toFirestore() => {
+        'id': id,
+        'title': title,
+        'type': type,
+        'location': location,
+        'description': description,
+        'imagePath': imagePath,
+        'imageUrl': imageUrl,
+        'citizenUid': citizenUid,
+        'createdAt': Timestamp.fromDate(createdAt),
         'status': status.name,
         'citizenName': citizenName,
         'citizenPhone': citizenPhone,
@@ -141,7 +194,10 @@ class Report {
     String? citizenPhone,
     String? assignedTeam,
     bool? isTrackable,
+    String? imageUrl,
+    String? citizenUid,
     String? rejectionReason,
+    bool clearRejectionReason = false,
   }) {
     return Report(
       id: id,
@@ -150,13 +206,17 @@ class Report {
       location: location,
       description: description,
       imagePath: imagePath,
+      imageUrl: imageUrl ?? this.imageUrl,
+      citizenUid: citizenUid ?? this.citizenUid,
       createdAt: createdAt,
       status: status ?? this.status,
       citizenName: citizenName ?? this.citizenName,
       citizenPhone: citizenPhone ?? this.citizenPhone,
       assignedTeam: assignedTeam ?? this.assignedTeam,
       isTrackable: isTrackable ?? this.isTrackable,
-      rejectionReason: rejectionReason ?? this.rejectionReason,
+      rejectionReason: clearRejectionReason
+          ? null
+          : rejectionReason ?? this.rejectionReason,
     );
   }
 }
